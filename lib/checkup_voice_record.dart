@@ -2,6 +2,12 @@ import 'dart:io';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:path_provider/path_provider.dart';
 
+enum CheckupMode {
+  prescriptionOnly,
+  singlePhotoAll,
+  twoPhotosCompare,
+}
+
 class CheckupVoiceRecord {
   final FlutterTts _tts = FlutterTts();
 
@@ -21,116 +27,90 @@ class CheckupVoiceRecord {
     await _tts.speak(urduText);
   }
 
-  String _safeFolderName(String patientName) {
-    final String cleaned = patientName
-        .trim()
-        .replaceAll(RegExp(r'[\\/:*?"<>|]+'), '_');
-    return cleaned.isEmpty ? 'عام_مریض' : cleaned;
+  Future<Directory> _draftsDir() async {
+    final Directory baseDir = await getApplicationDocumentsDirectory();
+    final Directory dir = Directory('${baseDir.path}/medicine_drafts');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    return dir;
   }
 
-  Future<File> _writeReport({
-    required String patientName,
-    required String body,
+  String _cleanTitle(String rawTitle, CheckupMode mode) {
+    final String fallback = switch (mode) {
+      CheckupMode.prescriptionOnly => 'پرچی_دوائیاں',
+      CheckupMode.singlePhotoAll => 'ایک_تصویر_مکمل_جانچ',
+      CheckupMode.twoPhotosCompare => 'پرچی_اور_دوا_موازنہ',
+    };
+    final String cleaned = rawTitle
+        .trim()
+        .replaceAll(RegExp(r'[\\/:*?"<>|\s]+'), '_');
+    return cleaned.isEmpty ? fallback : cleaned;
+  }
+
+  Future<File> saveSeparateDraftAndSpeak({
+    required CheckupMode mode,
+    required String draftTitle,
+    required String urduDetails,
+    required String englishDetails,
+    String clarityLevelUrdu = 'نیم واضح',
   }) async {
     final DateTime now = DateTime.now();
-    final String stamp = now.toIso8601String().replaceAll(':', '-');
-    final Directory baseDir = await getApplicationDocumentsDirectory();
-    final String folder = _safeFolderName(patientName);
-    final Directory recordDir =
-        Directory('${baseDir.path}/medicine_records/$folder');
-    if (!await recordDir.exists()) {
-      await recordDir.create(recursive: true);
-    }
-    final File recordFile = File('${recordDir.path}/checkup_$stamp.txt');
-    await recordFile.writeAsString(body, flush: true);
-    return recordFile;
-  }
+    final String stamp =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}_${now.hour.toString().padLeft(2, '0')}-${now.minute.toString().padLeft(2, '0')}-${now.second.toString().padLeft(2, '0')}';
+    final String safeName = _cleanTitle(draftTitle, mode);
+    final Directory dir = await _draftsDir();
+    final File draftFile = File('${dir.path}/${safeName}_$stamp.txt');
 
-  Future<File> saveAndSpeakPrescriptionOnly({
-    required String urduMedicinesList,
-    required String englishMedicinesList,
-    String clarityLevelUrdu = 'نیم واضح',
-    String patientName = 'عام_مریض',
-  }) async {
+    final String modeHeadingUrdu = switch (mode) {
+      CheckupMode.prescriptionOnly => '۱۔ صرف پرچی کی دوائیوں کے اصل ممکنہ نام',
+      CheckupMode.singlePhotoAll => '۲۔ ایک ہی تصویر میں پرچی اور تمام دوائیوں کی جانچ',
+      CheckupMode.twoPhotosCompare => '۳۔ پرچی اور دوا کی الگ تصویروں کا موازنہ',
+    };
+
+    final String modeHeadingEnglish = switch (mode) {
+      CheckupMode.prescriptionOnly => '1. Prescription Medicine Names & Possible Brands',
+      CheckupMode.singlePhotoAll => '2. Single-Photo Check (Prescription + All Medicines)',
+      CheckupMode.twoPhotosCompare => '3. Two-Photo Prescription & Medicine Comparison',
+    };
+
     const String counterLine =
-        'بھائی، پرچی پر لکھی ہر دوا کا نام، طاقت اور کمپنی ایک بار پڑھ کر تصدیق کر دیں۔';
+        'بھائی، پرچی پر لکھی ہر دوا کا اصل نام، طاقت اور کمپنی ایک بار پڑھ کر تصدیق کر دیں۔';
 
     final String urduVoice =
-        'سر، پرچی کا ابتدائی جائزہ تیار ہے۔ وضاحت کا درجہ: $clarityLevelUrdu۔ '
-        '$urduMedicinesList۔ '
-        'میڈیکل اسٹور پر یہ جملہ پوچھ سکتے ہیں: $counterLine '
-        'ہاتھ سے لکھی پرچی میں غلطی ہو سکتی ہے، اس لیے دوا لینے سے پہلے ڈاکٹر یا فارماسسٹ سے تصدیق ضرور کروا لیں۔';
+        'سر، $modeHeadingUrdu مکمل ہے۔ وضاحت کا درجہ: $clarityLevelUrdu۔ '
+        '$urduDetails۔ '
+        '$counterLine '
+        'تصویر سے پڑھنے میں غلطی ہو سکتی ہے، اس لیے دوا استعمال کرنے سے پہلے ڈاکٹر یا فارماسسٹ سے تصدیق ضرور کروا لیں۔';
 
-    final String report = '''
-=== صرف پرچی کی تفصیل / Prescription Readout ===
-مریض / Patient: $patientName
-Date / تاریخ: ${DateTime.now().toIso8601String()}
+    final String pageContent = '''
+==================================================
+ڈرافٹ نام / Draft Name: $safeName
+تاریخ / Date: ${now.toIso8601String()}
 وضاحت کا درجہ / Clarity: $clarityLevelUrdu
+==================================================
 
-[اردو تفصیل (دوا کا نام، طاقت اور ممکنہ کمپنی)]
-$urduMedicinesList
-کاؤنٹر پر پوچھنے کا جملہ: $counterLine
-تنبیہ: ہاتھ سے لکھی پرچی اور کمپنی کے نام میں غلطی کا امکان رہتا ہے، استعمال سے پہلے ڈاکٹر یا فارماسسٹ سے تصدیق کروائیں۔
+[$modeHeadingUrdu]
+$urduDetails
 
-[English Details (Medicine Name, Strength & Possible Company)]
-$englishMedicinesList
-Note: Handwritten prescriptions may be misread. Confirm medicine name, strength, and brand with a doctor or pharmacist before use.
+کاؤنٹر پر پوچھنے کا جملہ:
+$counterLine
+
+حفاظتی تنبیہ:
+ہاتھ سے لکھی پرچی اور چھوٹے لیبلز میں غلطی کا امکان رہتا ہے۔ دوا لینے یا بدلنے سے پہلے ڈاکٹر یا فارماسسٹ سے تصدیق ضرور کروائیں۔
+
+--------------------------------------------------
+
+[$modeHeadingEnglish]
+$englishDetails
+
+Safety Note:
+Handwritten prescriptions and multi-item photos may be misread. Confirm exact medicine name, strength, and manufacturer with a doctor or pharmacist before use.
 ''';
 
-    final File file =
-        await _writeReport(patientName: patientName, body: report);
+    await draftFile.writeAsString(pageContent, flush: true);
     await _speakUrduOnly(urduVoice);
-    return file;
-  }
-
-  Future<File> saveAndSpeak({
-    required bool isMatched,
-    required bool sameGenericFormula,
-    required String prescriptionSummary,
-    required String medicineSummary,
-    String clarityLevelUrdu = 'نیم واضح',
-    String patientName = 'عام_مریض',
-  }) async {
-    final String counterLine = isMatched
-        ? 'بھائی، ایک بار تصدیق کر دیں کہ اس ڈبے کی طاقت اور خوراک وہی ہے جو پرچی پر لکھی ہے۔'
-        : sameGenericFormula
-            ? 'بھائی، کمپنی کا نام مختلف لگ رہا ہے، کیا اس کا فارمولا اور طاقت بالکل ڈاکٹر کی پرچی کے مطابق ہے؟'
-            : 'بھائی، یہ دوا اور اس کا فارمولا اوپر لکھی ڈاکٹر کی پرچی سے میچ نہیں کر رہا، براہِ کرم دوبارہ چیک کر دیں۔';
-
-    final String urduVoice = isMatched
-        ? 'سر، وضاحت کا درجہ $clarityLevelUrdu ہے۔ ابتدائی جانچ میں دوا پرچی سے ملتی جلتی لگ رہی ہے۔ $counterLine استعمال سے پہلے ڈاکٹر یا فارماسسٹ سے تصدیق ضرور کروا لیں۔'
-        : sameGenericFormula
-            ? 'سر، وضاحت کا درجہ $clarityLevelUrdu ہے۔ کمپنی یا برانڈ نام مختلف لگ رہا ہے، البتہ فارمولا ملتا جلتا معلوم ہوتا ہے۔ $counterLine ڈاکٹر یا فارماسسٹ سے پوچھے بغیر دوا نہ بدلیں۔'
-            : 'سر، وضاحت کا درجہ $clarityLevelUrdu ہے۔ یہ دوا اوپر لکھی گئی ڈاکٹر کی پرچی سے میچ نہیں کر رہی ہے۔ $counterLine براہِ کرم ایک بار ڈاکٹر سے چیک کروا لیں یا میڈیکل اسٹور والے کو بتائیں۔';
-
-    final String englishMessage = isMatched
-        ? 'Initial check suggests the medicine appears to match the prescription. Confirm strength and dosing with a doctor or pharmacist before use.'
-        : sameGenericFormula
-            ? 'Brand name differs while the generic formula appears similar. Verify with a doctor or pharmacist before using.'
-            : 'Warning: This medicine does not match the doctor prescription above. Have it checked by a doctor or inform the pharmacy.';
-
-    final String report = '''
-=== دوا کی جانچ / Medicine Checkup Record ===
-مریض / Patient: $patientName
-Date / تاریخ: ${DateTime.now().toIso8601String()}
-وضاحت کا درجہ / Clarity: $clarityLevelUrdu
-
-[اردو نتیجہ]
-$urduVoice
-پرچی کی تفصیل: $prescriptionSummary
-دوا کی تفصیل: $medicineSummary
-کاؤنٹر پر پوچھنے کا جملہ: $counterLine
-
-[English Result]
-$englishMessage
-Prescription Details: $prescriptionSummary
-Medicine Details: $medicineSummary
-''';
-
-    final File file =
-        await _writeReport(patientName: patientName, body: report);
-    await _speakUrduOnly(urduVoice);
-    return file;
+    return draftFile;
   }
 
   Future<File> compareTwoSeparatePhotos({
@@ -174,5 +154,16 @@ Medicine Details: $medicineSummary
       englishDetails: englishDetails,
       clarityLevelUrdu: clarityLevelUrdu,
     );
+  }
+
+  Future<List<File>> listSavedDrafts() async {
+    final Directory dir = await _draftsDir();
+    final List<File> files = dir
+        .listSync()
+        .whereType<File>()
+        .where((f) => f.path.endsWith('.txt'))
+        .toList();
+    files.sort((a, b) => b.path.compareTo(a.path));
+    return files;
   }
 }
